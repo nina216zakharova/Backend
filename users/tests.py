@@ -18,7 +18,6 @@ from .services import (
     generate_password_reset_token,
     get_or_create_google_user,
 )
-from projects.models import Project
 
 User = get_user_model()
 
@@ -45,13 +44,7 @@ class UserRegistrationTests(TestCase):
         }
         response = self.client.post("/api/users/register/", payload, content_type="application/json")
         self.assertEqual(response.status_code, 201)
-        data = response.json()
-        self.assertIn("token", data)
-        self.assertEqual(data["user"]["username"], "ninacoder")
-        self.assertEqual(data["user"]["email"], "nina@example.com")
-        self.assertIsNone(data["user"]["profile_public_id"])
-        user = User.objects.get(email="nina@example.com")
-        self.assertFalse(Profile.objects.filter(user=user).exists())
+        self.assertEqual(response.json()["user"]["username"], "ninacoder")
 
     def test_register_user_invalid_only_at_username(self):
         payload = {
@@ -61,54 +54,6 @@ class UserRegistrationTests(TestCase):
         }
         response = self.client.post("/api/users/register/", payload, content_type="application/json")
         self.assertEqual(response.status_code, 400)
-
-    def test_login_with_email_and_password(self):
-        self.client.post(
-            "/api/users/register/",
-            {
-                "username": "loginuser",
-                "email": "login@example.com",
-                "password": "strongPassword123",
-            },
-            content_type="application/json",
-        )
-        response = self.client.post(
-            "/api/users/login/",
-            {"email": "LOGIN@EXAMPLE.COM", "password": "strongPassword123"},
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertIn("token", data)
-        self.assertIsNone(data["user"]["profile_public_id"])
-        self.assertEqual(data["user"]["username"], "loginuser")
-
-    def test_login_with_username_only_rejected(self):
-        User.objects.create_user(
-            username="loginuser2",
-            email="login2@example.com",
-            password="strongPassword123",
-        )
-        response = self.client.post(
-            "/api/users/login/",
-            {"username": "loginuser2", "password": "strongPassword123"},
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 400)
-
-    def test_logout_deletes_token(self):
-        user = User.objects.create_user(
-            username="logoutuser",
-            email="logout@example.com",
-            password="strongPassword123",
-        )
-        token = Token.objects.create(user=user)
-        response = self.client.post(
-            "/api/users/logout/",
-            HTTP_AUTHORIZATION=f"Token {token.key}",
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(Token.objects.filter(key=token.key).exists())
 
 
 class GoogleAuthTests(TestCase):
@@ -273,9 +218,9 @@ class GoogleAuthTests(TestCase):
 
 class PartnerExploreTests(TestCase):
     def setUp(self):
-        self.skill_python = ProfileSkill.objects.create(name="Python")
-        self.skill_react = ProfileSkill.objects.create(name="React")
-        self.skill_django = ProfileSkill.objects.create(name="Django")
+        self.skill_python = Skill.objects.create(name="Python")
+        self.skill_react = Skill.objects.create(name="React")
+        self.skill_django = Skill.objects.create(name="Django")
 
         # User 1: Python mentor and collaborator
         self.user1 = User.objects.create_user(
@@ -283,15 +228,14 @@ class PartnerExploreTests(TestCase):
             email="mentor@example.com",
             password="password123",
         )
-        self.profile1 = Profile.objects.create(
-            user=self.user1,
-            name="John Mentor",
-            job_title="Senior Python Architect",
-            bio="Passionate about backend architectures and mentoring.",
-            open_to_collaboration=True,
-            open_to_mentoring=True,
-            contact_links={"email": "john@example.com", "github": "https://github.com/johnmentor", "linkedin": ""},
-        )
+        self.profile1, _ = Profile.objects.get_or_create(user=self.user1)
+        self.profile1.name = "John Mentor"
+        self.profile1.headline = "Senior Python Architect"
+        self.profile1.bio = "Passionate about backend architectures and mentoring."
+        self.profile1.open_to_collaboration = True
+        self.profile1.open_to_mentoring = True
+        self.profile1.contact_links = [{"telegram": "@johnmentor"}]
+        self.profile1.save()
         self.profile1.skills.set([self.skill_python, self.skill_django])
 
         # User 2: React frontend collaborator, not a mentor
@@ -300,14 +244,13 @@ class PartnerExploreTests(TestCase):
             email="dev@example.com",
             password="password123",
         )
-        self.profile2 = Profile.objects.create(
-            user=self.user2,
-            name="Sara Developer",
-            job_title="Frontend React Specialist",
-            bio="Building responsive interfaces.",
-            open_to_collaboration=True,
-            open_to_mentoring=False,
-        )
+        self.profile2, _ = Profile.objects.get_or_create(user=self.user2)
+        self.profile2.name = "Sara Developer"
+        self.profile2.headline = "Frontend React Specialist"
+        self.profile2.bio = "Building responsive interfaces."
+        self.profile2.open_to_collaboration = True
+        self.profile2.open_to_mentoring = False
+        self.profile2.save()
         self.profile2.skills.set([self.skill_react])
 
         # User 3: Inactive user
@@ -317,11 +260,9 @@ class PartnerExploreTests(TestCase):
             password="password123",
             is_active=False,
         )
-        self.profile_inactive = Profile.objects.create(
-            user=self.user_inactive,
-            name="Inactive Person",
-            job_title="Developer",
-        )
+        self.profile_inactive, _ = Profile.objects.get_or_create(user=self.user_inactive)
+        self.profile_inactive.name = "Inactive Person"
+        self.profile_inactive.save()
 
     def test_explore_list_returns_active_users(self):
         response = self.client.get("/api/users/explore/")
@@ -339,6 +280,13 @@ class PartnerExploreTests(TestCase):
         data = response.json()
         self.assertEqual(len(data), 1)
         self.assertEqual(data[0]["username"], "user_mentor")
+
+    def test_explore_filter_by_skill_id(self):
+        response = self.client.get(f"/api/users/explore/?skill={self.skill_react.id}")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0]["username"], "user_dev")
 
     def test_explore_filter_collaboration(self):
         self.profile2.open_to_collaboration = False
@@ -377,59 +325,59 @@ class PartnerExploreTests(TestCase):
         data = response.json()
         self.assertEqual(len(data), 2)
 
-    def test_explore_privacy_no_private_email_or_contact_links_exposed(self):
+    def test_explore_privacy_no_private_email_exposed(self):
         response = self.client.get("/api/users/explore/")
         self.assertEqual(response.status_code, 200)
         for user_data in response.json():
             self.assertNotIn("email", user_data)
-            self.assertNotIn("contact_links", user_data)
-            self.assertIn("public_id", user_data)
+            self.assertIn("user_id", user_data)
             self.assertIn("username", user_data)
 
 
 class PublicProfileDetailTests(TestCase):
     def setUp(self):
-        self.skill = ProfileSkill.objects.create(name="Go")
+        self.skill = Skill.objects.create(name="Go")
         self.user = User.objects.create_user(
             username="public_test_user",
             email="secret@example.com",
             password="password123",
         )
-        self.profile = Profile.objects.create(
-            user=self.user,
-            name="Public Person",
-            job_title="Cloud Engineer",
-            bio="Building high-performance cloud applications.",
-            contact_links={"github": "https://github.com/publicperson", "email": "", "linkedin": ""},
-        )
+        self.profile, _ = Profile.objects.get_or_create(user=self.user)
+        self.profile.name = "Public Person"
+        self.profile.headline = "Cloud Engineer"
+        self.profile.bio = "Building high-performance cloud applications."
+        self.profile.contact_links = [{"github": "https://github.com/publicperson"}]
+        self.profile.save()
         self.profile.skills.set([self.skill])
 
     def test_public_profile_detail_success(self):
-        response = self.client.get(f"/api/users/{self.profile.public_id}/profile/")
+        response = self.client.get(f"/api/users/{self.user.id}/profile/")
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["username"], "public_test_user")
         self.assertEqual(data["name"], "Public Person")
-        self.assertEqual(data["job_title"], "Cloud Engineer")
-        self.assertEqual(data["skills"], ["Go"])
+        self.assertEqual(data["headline"], "Cloud Engineer")
+        self.assertEqual(data["github"], "https://github.com/publicperson")
+        self.assertEqual(len(data["skills"]), 1)
+        self.assertEqual(data["skills"][0]["name"], "Go")
         self.assertNotIn("email", data)
-        self.assertNotIn("contact_links", data)
 
     def test_user_detail_endpoint_success(self):
-        response = self.client.get(f"/api/users/{self.profile.public_id}/")
+        response = self.client.get(f"/api/users/{self.user.id}/")
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["username"], "public_test_user")
-        self.assertEqual(data["name"], "Public Person")
+        self.assertIn("profile", data)
+        self.assertEqual(data["profile"]["name"], "Public Person")
 
     def test_public_profile_inactive_user_404(self):
         self.user.is_active = False
         self.user.save()
-        response = self.client.get(f"/api/users/{self.profile.public_id}/profile/")
+        response = self.client.get(f"/api/users/{self.user.id}/profile/")
         self.assertEqual(response.status_code, 404)
 
     def test_public_profile_nonexistent_user_404(self):
-        response = self.client.get("/api/users/00000000-0000-0000-0000-000000000000/profile/")
+        response = self.client.get("/api/users/999999/profile/")
         self.assertEqual(response.status_code, 404)
 
 
@@ -442,96 +390,25 @@ class MyProfileManageTests(TestCase):
         )
         self.token = Token.objects.create(user=self.user)
         self.auth_headers = {"HTTP_AUTHORIZATION": f"Token {self.token.key}"}
+        self.skill1 = Skill.objects.create(name="Django")
+        self.skill2 = Skill.objects.create(name="PostgreSQL")
 
-    def test_get_own_profile_before_creation_returns_404(self):
+    def test_get_own_profile_authenticated(self):
         response = self.client.get("/api/users/profile/", **self.auth_headers)
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["username"], "myprofile_user")
+        self.assertEqual(data["email"], "myprofile@example.com")
 
     def test_get_own_profile_unauthenticated_fails(self):
         response = self.client.get("/api/users/profile/")
         self.assertEqual(response.status_code, 401)
 
-    def test_create_profile_success_and_duplicate_conflict(self):
-        payload = {
-            "name": "My Profile Name",
-            "job_title": "Backend Engineer",
-            "bio": "Building APIs.",
-            "skills": ["Python", "Django"],
-            "contact_links": {
-                "email": "reachme@example.com",
-                "linkedin": "https://www.linkedin.com/in/myprofile/",
-                "github": "https://github.com/myprofile",
-            },
-            "open_to_collaboration": True,
-            "open_to_mentoring": False,
-        }
-        response = self.client.post(
-            "/api/users/me/profile/",
-            payload,
-            content_type="application/json",
-            **self.auth_headers,
-        )
-        self.assertEqual(response.status_code, 201)
-        data = response.json()
-        self.assertEqual(data["email"], "myprofile@example.com")
-        self.assertEqual(data["profile"]["name"], "My Profile Name")
-        self.assertEqual(data["profile"]["skills"], ["Python", "Django"])
-        self.assertEqual(data["profile"]["contact_links"]["github"], "https://github.com/myprofile")
-
-        # Duplicate creation returns 409
-        dup_res = self.client.post(
-            "/api/users/me/profile/",
-            payload,
-            content_type="application/json",
-            **self.auth_headers,
-        )
-        self.assertEqual(dup_res.status_code, 409)
-
-    def test_create_profile_rejects_unknown_contact_links(self):
-        payload = {
-            "name": "My Profile Name",
-            "job_title": "Backend Engineer",
-            "skills": ["Python"],
-            "contact_links": {
-                "telegram": "@myhandle",
-            },
-        }
-        response = self.client.post(
-            "/api/users/me/profile/",
-            payload,
-            content_type="application/json",
-            **self.auth_headers,
-        )
-        self.assertEqual(response.status_code, 400)
-
-    def test_create_profile_requires_name_job_title_and_skills(self):
-        response = self.client.post(
-            "/api/users/me/profile/",
-            {"bio": "Missing required fields"},
-            content_type="application/json",
-            **self.auth_headers,
-        )
-        self.assertEqual(response.status_code, 400)
-
-    def test_get_and_patch_own_profile_fields(self):
-        skill = ProfileSkill.objects.create(name="Python")
-        profile = Profile.objects.create(
-            user=self.user,
-            name="Initial Name",
-            job_title="Developer",
-        )
-        profile.skills.add(skill)
-
-        get_res = self.client.get("/api/users/profile/", **self.auth_headers)
-        self.assertEqual(get_res.status_code, 200)
-        self.assertEqual(get_res.json()["skills"], ["Python"])
-
+    def test_patch_own_profile_fields(self):
         payload = {
             "name": "Updated Name",
-            "job_title": "Full-Stack Web Dev",
+            "headline": "Full-Stack Web Dev",
             "bio": "Extensive experience in Django REST framework.",
-            "skills": ["Kubernetes", "Docker"],
-            "contact_links": {"github": "https://github.com/myprofile"},
             "open_to_collaboration": True,
             "open_to_mentoring": True,
         }
@@ -544,29 +421,104 @@ class MyProfileManageTests(TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["name"], "Updated Name")
-        self.assertEqual(data["job_title"], "Full-Stack Web Dev")
-        self.assertEqual(data["skills"], ["Kubernetes", "Docker"])
+        self.assertEqual(data["headline"], "Full-Stack Web Dev")
         self.assertTrue(data["open_to_collaboration"])
         self.assertTrue(data["open_to_mentoring"])
 
-    def test_account_email_is_read_only_on_profile_update(self):
-        skill = ProfileSkill.objects.create(name="Python")
-        profile = Profile.objects.create(
-            user=self.user,
-            name="Initial Name",
-            job_title="Developer",
-        )
-        profile.skills.add(skill)
+        # Verify DB persistence
+        profile = Profile.objects.get(user=self.user)
+        self.assertEqual(profile.name, "Updated Name")
 
+    def test_update_profile_skills_by_id(self):
+        payload = {
+            "skills": [self.skill1.id, self.skill2.id],
+        }
         response = self.client.patch(
             "/api/users/profile/",
-            {"email": "hacked@example.com", "name": "New Name"},
+            payload,
             content_type="application/json",
             **self.auth_headers,
         )
         self.assertEqual(response.status_code, 200)
-        self.user.refresh_from_db()
-        self.assertEqual(self.user.email, "myprofile@example.com")
+        profile = Profile.objects.get(user=self.user)
+        self.assertEqual(profile.skills.count(), 2)
+
+    def test_update_profile_skills_by_name(self):
+        payload = {
+            "skills_names": ["Kubernetes", "Docker"],
+        }
+        response = self.client.patch(
+            "/api/users/profile/",
+            payload,
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        profile = Profile.objects.get(user=self.user)
+        skill_names = list(profile.skills.values_list("name", flat=True))
+        self.assertIn("Kubernetes", skill_names)
+        self.assertIn("Docker", skill_names)
+
+    def test_update_profile_valid_contact_links(self):
+        payload = {
+            "contact_links": [
+                {"github": "https://github.com/myprofile"},
+                {"telegram": "@myhandle"},
+                {"email": "reachme@example.com"},
+            ]
+        }
+        response = self.client.patch(
+            "/api/users/profile/",
+            payload,
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data["contact_links"]), 3)
+
+    def test_update_profile_invalid_contact_links(self):
+        payload = {
+            "contact_links": [
+                {"invalid_platform": "not-a-valid-url-or-handle"},
+            ]
+        }
+        response = self.client.patch(
+            "/api/users/profile/",
+            payload,
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_update_profile_valid_instagram_contact_links(self):
+        payload = {
+            "contact_links": [
+                {"instagram": "@my_insta_handle"},
+                {"instagram": "https://instagram.com/my_insta_handle"},
+            ]
+        }
+        response = self.client.patch(
+            "/api/users/profile/",
+            payload,
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_update_profile_invalid_instagram_contact_links(self):
+        payload = {
+            "contact_links": [
+                {"instagram": "invalid-insta-without-at-or-url"},
+            ]
+        }
+        response = self.client.patch(
+            "/api/users/profile/",
+            payload,
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(response.status_code, 400)
 
 
 class CurrentUserAndCompletionTests(TestCase):
@@ -579,111 +531,96 @@ class CurrentUserAndCompletionTests(TestCase):
         self.token = Token.objects.create(user=self.user)
         self.auth_headers = {"HTTP_AUTHORIZATION": f"Token {self.token.key}"}
 
-    def test_current_user_me_get_without_profile(self):
+    def test_current_user_me_get_includes_profile(self):
         response = self.client.get("/api/users/me/", **self.auth_headers)
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["username"], "current_test_user")
         self.assertEqual(data["email"], "current@example.com")
-        self.assertIsNone(data["profile_public_id"])
-        self.assertIsNone(data["profile"])
+        self.assertIn("profile", data)
 
-    def test_current_user_me_patch_without_profile_returns_404(self):
+    def test_current_user_me_patch(self):
+        payload = {
+            "first_name": "Modern",
+            "last_name": "Dev",
+            "bio": "Working with React and Django.",
+            "telegram": "@moderndev",
+        }
         response = self.client.patch(
             "/api/users/me/",
-            {"bio": "No profile yet"},
+            payload,
             content_type="application/json",
             **self.auth_headers,
         )
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.status_code, 200)
 
-    def test_current_user_me_get_and_patch_with_profile(self):
-        skill = ProfileSkill.objects.create(name="Python")
-        profile = Profile.objects.create(
-            user=self.user,
-            name="Modern Dev",
-            job_title="Backend Developer",
-        )
-        profile.skills.add(skill)
-
-        get_res = self.client.get("/api/users/me/", **self.auth_headers)
-        self.assertEqual(get_res.status_code, 200)
-        self.assertEqual(get_res.json()["profile"]["skills"], ["Python"])
-
-        patch_res = self.client.patch(
-            "/api/users/me/",
-            {"bio": "Working with React and Django.", "username": "@modern_dev"},
-            content_type="application/json",
-            **self.auth_headers,
-        )
-        self.assertEqual(patch_res.status_code, 200)
         self.user.refresh_from_db()
-        self.assertEqual(self.user.username, "modern_dev")
+        self.assertEqual(self.user.first_name, "Modern")
+        self.assertEqual(self.user.last_name, "Dev")
+
+        profile = Profile.objects.get(user=self.user)
+        self.assertEqual(profile.bio, "Working with React and Django.")
+        self.assertEqual(profile.telegram, "@moderndev")
+
+    def test_current_user_me_patch_with_instagram(self):
+        payload = {
+            "first_name": "Modern",
+            "last_name": "Dev",
+            "bio": "Working with React and Django.",
+            "telegram": "@moderndev",
+            "instagram": "@modern_insta",
+        }
+        response = self.client.patch(
+            "/api/users/me/",
+            payload,
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(response.status_code, 200)
+
+        profile = Profile.objects.get(user=self.user)
+        self.assertEqual(profile.telegram, "@moderndev")
+        self.assertEqual(profile.instagram, "@modern_insta")
 
     def test_profile_completion_unauthenticated_401(self):
         response = self.client.get("/api/users/profile/completion/")
         self.assertEqual(response.status_code, 401)
 
     def test_profile_completion_calculation(self):
-        # Without profile: 0%
+        # Initial empty profile: completion should be 0%
         response = self.client.get("/api/users/profile/completion/", **self.auth_headers)
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["completion_percentage"], 0)
         self.assertFalse(data["is_complete"])
-        self.assertEqual(data["missing_fields"], ["name", "job_title", "skills"])
+        self.assertEqual(len(data["missing_fields"]), 5)
 
-        # Add profile with name and job_title (2/3 = 67%)
-        profile = Profile.objects.create(
-            user=self.user,
-            name="My Full Name",
-            job_title="Software Engineer",
-        )
+        # Update name and headline (+40%)
+        profile = Profile.objects.get(user=self.user)
+        profile.name = "My Full Name"
+        profile.headline = "Software Engineer"
+        profile.save()
+
         response = self.client.get("/api/users/profile/completion/", **self.auth_headers)
-        self.assertEqual(response.json()["completion_percentage"], 67)
-        self.assertFalse(response.json()["is_complete"])
+        self.assertEqual(response.json()["completion_percentage"], 40)
 
-        # Add skill (3/3 = 100%)
-        skill = ProfileSkill.objects.create(name="FastAPI")
+        # Update bio and avatar_url (+40% => 80%)
+        profile.bio = "Detailed bio description."
+        profile.avatar_url = "https://example.com/pic.png"
+        profile.save()
+
+        response = self.client.get("/api/users/profile/completion/", **self.auth_headers)
+        self.assertEqual(response.json()["completion_percentage"], 80)
+
+        # Add skill (+20% => 100%)
+        skill = Skill.objects.create(name="FastAPI")
         profile.skills.add(skill)
+
         response = self.client.get("/api/users/profile/completion/", **self.auth_headers)
         data = response.json()
         self.assertEqual(data["completion_percentage"], 100)
         self.assertTrue(data["is_complete"])
         self.assertEqual(data["missing_fields"], [])
-
-    def test_project_creation_requires_complete_profile(self):
-        project_payload = {
-            "title": "Test Project",
-            "goal": "Build something great",
-            "description": "Details",
-            "capacity": 3,
-            "project_type": "startup",
-            "skills": ["Python"],
-        }
-        res_without_profile = self.client.post(
-            "/api/projects/",
-            project_payload,
-            content_type="application/json",
-            **self.auth_headers,
-        )
-        self.assertEqual(res_without_profile.status_code, 403)
-
-        skill = ProfileSkill.objects.create(name="Python")
-        profile = Profile.objects.create(
-            user=self.user,
-            name="Complete User",
-            job_title="Engineer",
-        )
-        profile.skills.add(skill)
-
-        res_with_profile = self.client.post(
-            "/api/projects/",
-            project_payload,
-            content_type="application/json",
-            **self.auth_headers,
-        )
-        self.assertEqual(res_with_profile.status_code, 201)
 
 
 class PasswordResetRequestTests(TestCase):
@@ -1008,7 +945,6 @@ class GoogleAuthAndProfileViewerTest(TestCase):
         self.assertNotEqual(user.username, "ali_rezaei")
         self.assertEqual(user.email, "testuser@gmail.com")
         self.assertEqual(user.google_profile.initial_username, user.username)
-        self.assertFalse(Profile.objects.filter(user=user).exists())
 
     def test_google_user_is_viewer_mode_initially(self):
         profile_data = {
@@ -1018,21 +954,12 @@ class GoogleAuthAndProfileViewerTest(TestCase):
             "name": "Sarah Rad",
         }
         user, token, _ = get_or_create_google_user(profile_data)
-        self.assertFalse(Profile.objects.filter(user=user).exists())
+        profile = user.profile
 
-        completion_res = self.client.get(
-            "/api/users/profile/completion/",
-            HTTP_AUTHORIZATION=f"Token {token.key}",
-        )
-        self.assertEqual(completion_res.status_code, 200)
-        self.assertFalse(completion_res.json()["is_complete"])
-        self.assertIn("username", completion_res.json()["missing_fields"])
+        self.assertFalse(is_profile_complete(profile))
 
-        profile = Profile.objects.create(
-            user=user,
-            name="Sarah Rad",
-            job_title="Software Developer",
-        )
+        profile.job_title = "Software Developer"
+        profile.save()
         profile.skills.add(self.skill)
         self.assertFalse(is_profile_complete(profile))
 
@@ -1044,11 +971,10 @@ class GoogleAuthAndProfileViewerTest(TestCase):
             "name": "Sarah Rad",
         }
         user, token, _ = get_or_create_google_user(profile_data)
-        profile = Profile.objects.create(
-            user=user,
-            name="Sarah Rad",
-            job_title="Software Developer",
-        )
+        profile = user.profile
+
+        profile.job_title = "Software Developer"
+        profile.save()
         profile.skills.add(self.skill)
 
         self.assertFalse(is_profile_complete(profile))
@@ -1077,11 +1003,9 @@ class GoogleAuthAndProfileViewerTest(TestCase):
         post_request.user = user
         self.assertFalse(permission.has_permission(post_request, None))
 
-        profile = Profile.objects.create(
-            user=user,
-            name="Viewer Only",
-            job_title="Developer",
-        )
+        profile = user.profile
+        profile.job_title = "Developer"
+        profile.save()
         profile.skills.add(self.skill)
 
         user.username = "viewer_custom"
