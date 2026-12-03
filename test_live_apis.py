@@ -9,7 +9,7 @@ def api_call(method, path, data=None, token=None):
     url = f"{BASE_URL}{path}"
     headers = {'Content-Type': 'application/json'}
     if token:
-        headers['Authorization'] = f'Token {token}'
+        headers['Authorization'] = f'Bearer {token}'
 
     body = json.dumps(data).encode('utf-8') if data is not None else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
@@ -54,9 +54,21 @@ def run_tests():
     login_payload = {'email': 'dev_test@example.com', 'password': 'Password123'}
     s3, r3 = api_call('POST', '/api/users/login/', login_payload)
     print(f"3. Login user: Status {s3}")
-    token = r3.get('token')
-    print(f"   Token returned: {token[:12]}...")
+    token = r3.get('access')
+    refresh = r3.get('refresh')
+    print(f"   Access token returned: {token[:12]}...")
     assert token is not None
+    assert refresh is not None
+
+    s_refresh, r_refresh = api_call(
+        'POST',
+        '/api/users/token/refresh/',
+        {'refresh': refresh},
+    )
+    print(f"3.1 Refresh token: Status {s_refresh}")
+    assert s_refresh == 200
+    assert r_refresh.get('access') is not None
+    token = r_refresh['access']
 
     # 4. Current user endpoint (/api/users/me/)
     s4, r4 = api_call('GET', '/api/users/me/', token=token)
@@ -98,7 +110,7 @@ def run_tests():
 
     # 9. Submit Membership Request (as applicant_reza)
     s_app_login, r_app_login = api_call('POST', '/api/users/login/', {'email': 'reza@example.com', 'password': 'password123'})
-    app_token = r_app_login['token']
+    app_token = r_app_login['access']
 
     req_payload = {
         'project': proj_id,

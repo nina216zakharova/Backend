@@ -21,17 +21,15 @@ http://127.0.0.1:8000
 
 **Authentication:**
 
-The API uses Token Authentication.
+The API uses JWT Authentication.
 
 For authenticated requests, include:
 
 ```http
-Authorization: Token YOUR_AUTH_TOKEN
+Authorization: Bearer YOUR_ACCESS_TOKEN
 ```
 
-Replace `YOUR_AUTH_TOKEN` with the token returned by the Register or Login endpoint.
-
-Do not use `Bearer`. The required format is `Token`.
+Access tokens expire after 15 minutes. Use `POST /api/users/token/refresh/` to obtain a new access/refresh pair.
 
 ---
 
@@ -71,7 +69,8 @@ POST /api/users/register/
 
 ```json
 {
-  "token": "YOUR_AUTH_TOKEN",
+  "access": "YOUR_ACCESS_TOKEN",
+  "refresh": "YOUR_REFRESH_TOKEN",
   "user": {
     "profile_public_id": null,
     "email": "user@example.com",
@@ -80,7 +79,7 @@ POST /api/users/register/
 }
 ```
 
-Registration creates the user and authentication token. It does not automatically create a profile.
+Registration creates the user and returns an access/refresh token pair. It does not automatically create a profile.
 
 ### 2.2 Login
 
@@ -107,7 +106,8 @@ Login currently supports email and password authentication. Username login is no
 
 ```json
 {
-  "token": "YOUR_AUTH_TOKEN",
+  "access": "YOUR_ACCESS_TOKEN",
+  "refresh": "YOUR_REFRESH_TOKEN",
   "user": {
     "profile_public_id": null,
     "email": "user@example.com",
@@ -126,7 +126,15 @@ Invalid credentials return HTTP 400 with a generic error message.
 POST /api/users/logout/
 ```
 
-**Authentication:** Required.
+**Authentication:** Not required.
+
+**Request Body:**
+
+```json
+{
+  "refresh": "YOUR_REFRESH_TOKEN"
+}
+```
 
 **Success Response (200 OK):**
 
@@ -136,7 +144,7 @@ POST /api/users/logout/
 }
 ```
 
-The current authentication token is deleted.
+The supplied refresh token is blacklisted. The current access token stays valid until it expires (at most 15 minutes).
 
 ### 2.4 Google Authentication
 
@@ -168,7 +176,8 @@ The request must provide one of the following:
 
 ```json
 {
-  "token": "YOUR_AUTH_TOKEN",
+  "access": "YOUR_ACCESS_TOKEN",
+  "refresh": "YOUR_REFRESH_TOKEN",
   "user": {
     "profile_public_id": null,
     "email": "user@example.com",
@@ -220,13 +229,88 @@ GET /api/users/google/callback/
 
 Processes Google's callback and redirects the user to the frontend login page.
 
-The redirect may include:
+The redirect includes a short-lived, single-use `google_code`:
 
-- `token`
-- `email`
-- `username`
+```text
+{FRONTEND_URL}/login?google_code=GOOGLE_CODE
+```
+
+The frontend must exchange it via `POST /api/users/google/exchange/`. Tokens are never placed in the redirect URL.
 
 If authentication fails, an `error` parameter is returned.
+
+### 2.7 Refresh Token
+
+**Endpoint:**
+
+```http
+POST /api/users/token/refresh/
+```
+
+**Authentication:** Not required.
+
+**Request Body:**
+
+```json
+{
+  "refresh": "YOUR_REFRESH_TOKEN"
+}
+```
+
+**Success Response (200 OK):**
+
+```json
+{
+  "access": "NEW_ACCESS_TOKEN",
+  "refresh": "NEW_REFRESH_TOKEN"
+}
+```
+
+**Error Response (401 Unauthorized):**
+
+```json
+{
+  "detail": "Token is invalid or expired",
+  "code": "token_not_valid"
+}
+```
+
+Refresh tokens are single-use (rotation). Reusing an old refresh token
+returns 401 and the user must log in again.
+
+### 2.8 Google Code Exchange
+
+**Endpoint:**
+
+```http
+POST /api/users/google/exchange/
+```
+
+**Authentication:** Not required.
+
+**Request Body:**
+
+```json
+{
+  "code": "GOOGLE_CODE"
+}
+```
+
+**Success Response (200 OK):**
+
+```json
+{
+  "access": "YOUR_ACCESS_TOKEN",
+  "refresh": "YOUR_REFRESH_TOKEN",
+  "user": {
+    "profile_public_id": null,
+    "email": "user@example.com",
+    "username": "john_doe"
+  }
+}
+```
+
+Codes are single-use and expire after 60 seconds.
 
 ---
 
@@ -1024,6 +1108,19 @@ POST /api/users/password-reset/confirm/
 
 Both password fields must contain at least 8 characters and must match.
 
+**Success Response (200 OK):**
+
+```json
+{
+  "message": "Password has been successfully reset. You can now log in with your new password.",
+  "access": "YOUR_ACCESS_TOKEN",
+  "refresh": "YOUR_REFRESH_TOKEN",
+  "status": "success"
+}
+```
+
+All previous refresh tokens of the account are blacklisted after a successful reset.
+
 ### 7.4 Change Password
 
 **Endpoint:**
@@ -1051,9 +1148,14 @@ The old password must be correct, and the new password fields must match.
 ```json
 {
   "message": "Password changed successfully.",
+  "access": "YOUR_ACCESS_TOKEN",
+  "refresh": "YOUR_REFRESH_TOKEN",
   "status": "success"
 }
 ```
+
+All previous refresh tokens of the account are blacklisted after a successful
+change, and a fresh token pair is returned for the current device.
 
 ---
 
@@ -1088,7 +1190,7 @@ Example:
 
 ## 9. Important API Design Notes
 
-1. Token authentication uses the `Token` prefix, not `Bearer`.
+1. JWT authentication uses the `Bearer` prefix, not `Token`.
 2. Registration does not automatically create a profile.
 3. Profile completion requires a name, job title, and at least one skill.
 4. Project creation and membership request submission require a complete profile.
@@ -1109,12 +1211,14 @@ Example:
 | Users | GET | `/api/users/` |
 | Users | POST | `/api/users/register/` |
 | Users | POST | `/api/users/login/` |
+| Users | POST | `/api/users/token/refresh/` |
 | Users | GET/PATCH | `/api/users/me/` |
 | Users | POST | `/api/users/me/profile/` |
 | Users | POST | `/api/users/logout/` |
 | Users | POST | `/api/users/google/` |
 | Users | GET | `/api/users/google/login/` |
 | Users | GET | `/api/users/google/callback/` |
+| Users | POST | `/api/users/google/exchange/` |
 | Users | POST | `/api/users/password-reset/` |
 | Users | GET/POST | `/api/users/password-reset/validate/` |
 | Users | POST | `/api/users/password-reset/confirm/` |

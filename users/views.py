@@ -11,8 +11,9 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
-from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import AuthenticationFailed, ValidationError
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.views import TokenRefreshView as SimpleJWTTokenRefreshView
 
 from .models import Profile
 
@@ -27,6 +28,7 @@ from .serializers import (
     PasswordResetValidateSerializer,
     PasswordResetConfirmSerializer,
     PasswordChangeSerializer,
+    LogoutSerializer,
 )
 
 from .services import (
@@ -35,6 +37,14 @@ from .services import (
     verify_password_reset_token,
     send_password_reset_email,
     reset_user_password,
+    create_google_exchange_code,
+    consume_google_exchange_code,
+)
+
+from .tokens import (
+    issue_tokens,
+    blacklist_refresh_token,
+    revoke_all_tokens,
 )
 
 from .utils import is_profile_complete
@@ -63,7 +73,7 @@ def users_api(request):
 class RegisterView(APIView):
     """
     Register a new user with email and password.
-    Returns authentication token and safe user details upon success.
+    Returns an authentication token pair and safe user details upon success.
     """
     permission_classes = [AllowAny]
 
@@ -71,10 +81,11 @@ class RegisterView(APIView):
         serializer = UserRegistrationSerializer(data=request.data)
         if serializer.is_valid():
             user = serializer.save()
-            token, _ = Token.objects.get_or_create(user=user)
+            access, refresh = issue_tokens(user)
             return Response(
                 {
-                    "token": token.key,
+                    "access": access,
+                    "refresh": refresh,
                     "user": UserSerializer(user).data,
                 },
                 status=status.HTTP_201_CREATED,
@@ -84,7 +95,8 @@ class RegisterView(APIView):
 class LoginView(APIView):
     """
     Authenticate user by email and password.
-    Returns authentication token upon success without revealing account existence on failure.
+    Returns an authentication token pair upon success without revealing
+    account existence on failure.
     """
     permission_classes = [AllowAny]
 
@@ -92,10 +104,11 @@ class LoginView(APIView):
         serializer = UserLoginSerializer(data=request.data)
         if serializer.is_valid():
             user = serializer.validated_data['user']
-            token, _ = Token.objects.get_or_create(user=user)
+            access, refresh = issue_tokens(user)
             return Response(
                 {
-                    "token": token.key,
+                    "access": access,
+                    "refresh": refresh,
                     "user": UserSerializer(user).data,
                 },
                 status=status.HTTP_200_OK,
@@ -190,20 +203,38 @@ class ProfileCreateView(APIView):
         )
 class LogoutView(APIView):
     """
-    Invalidate the active authentication token for the current user.
+    Blacklist the supplied refresh token.
+
+    Authentication is intentionally not required: the access token may have
+    expired already, and the refresh token is the credential being revoked.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
 
     def post(self, request):
-        if hasattr(request, 'auth') and isinstance(request.auth, Token):
-            request.auth.delete()
-        elif hasattr(request.user, 'auth_token'):
-            request.user.auth_token.delete()
+        serializer = LogoutSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            blacklist_refresh_token(serializer.validated_data["refresh"])
+        except TokenError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         return Response(
             {"message": "Successfully logged out."},
             status=status.HTTP_200_OK,
         )
+
+
+class TokenRefreshView(SimpleJWTTokenRefreshView):
+    """
+    Rotate a refresh token and return a new token pair.
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []
 
 
 class GoogleAuthView(APIView):
@@ -222,16 +253,19 @@ class GoogleAuthView(APIView):
             )
 
         try:
-            user, token, is_new = authenticate_google(
+            user, is_new = authenticate_google(
                 id_token=serializer.validated_data.get("id_token"),
                 access_token=serializer.validated_data.get("access_token"),
                 code=serializer.validated_data.get("code"),
                 redirect_uri=serializer.validated_data.get("redirect_uri"),
             )
 
+            access, refresh = issue_tokens(user)
+
             return Response(
                 {
-                    "token": token.key,
+                    "access": access,
+                    "refresh": refresh,
                     "user": UserSerializer(user).data,
                     "is_new_user": is_new,
                 },
@@ -311,15 +345,15 @@ class GoogleCallbackView(APIView):
         try:
             redirect_uri = getattr(settings, "GOOGLE_REDIRECT_URI", "")
 
-            user, token, _ = authenticate_google(
+            user, _ = authenticate_google(
                 code=code,
                 redirect_uri=redirect_uri,
             )
 
+            exchange_code = create_google_exchange_code(user)
             redirect_target = (
-                f"{frontend_url}/login?token={token.key}"
-                f"&email={urllib.parse.quote(user.email)}"
-                f"&username={urllib.parse.quote(user.username)}"
+                f"{frontend_url}/login"
+                f"?google_code={urllib.parse.quote(exchange_code)}"
             )
 
             return HttpResponseRedirect(redirect_target)
@@ -330,6 +364,30 @@ class GoogleCallbackView(APIView):
                 f"{urllib.parse.quote(str(exc))}"
             )
             return HttpResponseRedirect(redirect_target)
+
+class GoogleExchangeView(APIView):
+    """
+    Exchange the one-time code from the OAuth redirect for a token pair.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        user = consume_google_exchange_code(request.data.get("code"))
+        if user is None:
+            return Response(
+                {"detail": "Invalid or expired Google login code."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        access, refresh = issue_tokens(user)
+        return Response(
+            {
+                "access": access,
+                "refresh": refresh,
+                "user": UserSerializer(user).data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 class PartnerExploreView(generics.ListAPIView):
     """
@@ -621,12 +679,13 @@ class PasswordResetConfirmView(APIView):
             )
 
         reset_user_password(user, new_password)
-        token_obj, _ = Token.objects.get_or_create(user=user)
+        access, refresh = issue_tokens(user)
 
         return Response(
             {
                 "message": "Password has been successfully reset. You can now log in with your new password.",
-                "token": token_obj.key,
+                "access": access,
+                "refresh": refresh,
                 "status": "success",
             },
             status=status.HTTP_200_OK,
@@ -656,9 +715,15 @@ class PasswordChangeView(APIView):
         request.user.set_password(new_password)
         request.user.save()
 
+        # Log out every other device.
+        revoke_all_tokens(request.user)
+
+        access, refresh = issue_tokens(request.user)
         return Response(
             {
                 "message": "Password changed successfully.",
+                "access": access,
+                "refresh": refresh,
                 "status": "success",
             },
             status=status.HTTP_200_OK,

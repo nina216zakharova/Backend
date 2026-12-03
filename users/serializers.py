@@ -36,6 +36,10 @@ class UserSerializer(serializers.ModelSerializer):
         return str(profile.public_id)
 
 
+class LogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField(required=True, allow_blank=False)
+
+
 class UserRegistrationSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
     password = serializers.CharField(

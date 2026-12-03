@@ -7,17 +7,18 @@ import requests
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.tokens import default_token_generator
+from django.core.cache import cache
 from django.core.mail import send_mail
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes, force_str
 
 from rest_framework.exceptions import AuthenticationFailed, ValidationError
-from rest_framework.authtoken.models import Token
 
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
 
 from .models import GoogleProfile
+from .tokens import revoke_all_tokens
 
 User = get_user_model()
 
@@ -168,8 +169,8 @@ def get_or_create_google_user(profile_data):
                 picture=picture,
                 initial_username=username,
             )
-    token, _ = Token.objects.get_or_create(user=user)
-    return user, token, is_new
+    # Return the user only; the view issues the token pair.
+    return user, is_new
 
 
 def authenticate_google(id_token=None, access_token=None, code=None, redirect_uri=None):
@@ -285,10 +286,43 @@ def send_password_reset_email(user, redirect_url=None):
 
 def reset_user_password(user, new_password):
     """
-    Set new password for user and invalidate prior authentication tokens.
+    Set new password for user and revoke every refresh token of the user.
     """
     user.set_password(new_password)
     user.save()
-    Token.objects.filter(user=user).delete()
+    revoke_all_tokens(user)
     return user
+
+
+GOOGLE_CODE_PREFIX = "google-oauth:"
+GOOGLE_CODE_TTL = 60  # seconds
+
+
+def create_google_exchange_code(user):
+    """
+    Create a short-lived, single-use code for the OAuth redirect flow so that
+    tokens never appear in a URL.
+    """
+    code = secrets.token_urlsafe(32)
+    cache.set(f"{GOOGLE_CODE_PREFIX}{code}", user.pk, timeout=GOOGLE_CODE_TTL)
+    return code
+
+
+def consume_google_exchange_code(code):
+    """
+    Resolve and delete a Google exchange code.
+
+    Returns the matching active user, or None when the code is missing,
+    expired, or already used.
+    """
+    if not code:
+        return None
+
+    key = f"{GOOGLE_CODE_PREFIX}{code}"
+    user_id = cache.get(key)
+    if user_id is None:
+        return None
+
+    cache.delete(key)
+    return User.objects.filter(pk=user_id, is_active=True).first()
 

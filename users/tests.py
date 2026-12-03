@@ -18,6 +18,7 @@ from .services import (
     generate_password_reset_token,
     get_or_create_google_user,
 )
+from .tokens import issue_tokens
 from projects.models import Project
 
 User = get_user_model()
@@ -46,7 +47,8 @@ class UserRegistrationTests(TestCase):
         response = self.client.post("/api/users/register/", payload, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         data = response.json()
-        self.assertIn("token", data)
+        self.assertIn("access", data)
+        self.assertIn("refresh", data)
         self.assertEqual(data["user"]["username"], "ninacoder")
         self.assertEqual(data["user"]["email"], "nina@example.com")
         self.assertIsNone(data["user"]["profile_public_id"])
@@ -79,7 +81,8 @@ class UserRegistrationTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertIn("token", data)
+        self.assertIn("access", data)
+        self.assertIn("refresh", data)
         self.assertIsNone(data["user"]["profile_public_id"])
         self.assertEqual(data["user"]["username"], "loginuser")
 
@@ -102,13 +105,25 @@ class UserRegistrationTests(TestCase):
             email="logout@example.com",
             password="strongPassword123",
         )
-        token = Token.objects.create(user=user)
+        login = self.client.post(
+            "/api/users/login/",
+            {"email": user.email, "password": "strongPassword123"},
+            content_type="application/json",
+        ).json()
+
         response = self.client.post(
             "/api/users/logout/",
-            HTTP_AUTHORIZATION=f"Token {token.key}",
+            {"refresh": login["refresh"]},
+            content_type="application/json",
         )
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(Token.objects.filter(key=token.key).exists())
+
+        replay = self.client.post(
+            "/api/users/token/refresh/",
+            {"refresh": login["refresh"]},
+            content_type="application/json",
+        )
+        self.assertEqual(replay.status_code, 401)
 
 
 class GoogleAuthTests(TestCase):
@@ -129,7 +144,8 @@ class GoogleAuthTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertIn("token", data)
+        self.assertIn("access", data)
+        self.assertIn("refresh", data)
         self.assertTrue(data["is_new_user"])
         self.assertEqual(data["user"]["email"], "alex.doe@example.com")
         self.assertTrue(re.fullmatch(r"user_[0-9a-f]{8}", data["user"]["username"]))
@@ -148,7 +164,6 @@ class GoogleAuthTests(TestCase):
             email="existing@example.com",
             password="securePassword123",
         )
-        existing_token = Token.objects.create(user=user)
 
         mock_verify.return_value = {
             "email": "existing@example.com",
@@ -161,7 +176,8 @@ class GoogleAuthTests(TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertFalse(data["is_new_user"])
-        self.assertEqual(data["token"], existing_token.key)
+        self.assertIn("access", data)
+        self.assertIn("refresh", data)
         self.assertEqual(data["user"]["email"], "existing@example.com")
         self.assertEqual(data["user"]["username"], "existinguser")
 
@@ -259,11 +275,12 @@ class GoogleAuthTests(TestCase):
             password="password123",
         )
         token = Token.objects.create(user=user)
-        mock_auth.return_value = (user, token, False)
+        mock_auth.return_value = (user, False)
 
         response = self.client.get("/api/users/google/callback/?code=mock_code")
         self.assertEqual(response.status_code, 302)
-        self.assertIn(token.key, response.url)
+        self.assertIn("google_code=", response.url)
+        self.assertNotIn(token.key, response.url)
 
     def test_google_callback_error(self):
         response = self.client.get("/api/users/google/callback/?error=access_denied")
@@ -836,7 +853,8 @@ class PasswordResetConfirmTests(TestCase):
             email="confirm@example.com",
             password="initialPassword123",
         )
-        self.token_initial = Token.objects.create(user=self.user)
+        # Legacy token kept to verify that a password reset revokes it.
+        Token.objects.create(user=self.user)
         self.uid, self.reset_token = generate_password_reset_token(self.user)
 
     def test_confirm_password_reset_success(self):
@@ -854,15 +872,16 @@ class PasswordResetConfirmTests(TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["status"], "success")
-        self.assertIn("token", data)
+        self.assertIn("access", data)
+        self.assertIn("refresh", data)
 
         # Check DB that password was updated
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password("brandNewPassword999"))
         self.assertFalse(self.user.check_password("initialPassword123"))
 
-        # Verify old token was revoked/replaced
-        self.assertNotEqual(data["token"], self.token_initial.key)
+        # Verify the legacy token was revoked
+        self.assertFalse(Token.objects.filter(user=self.user).exists())
 
         # Token cannot be reused a second time (one-time usage!)
         second_attempt = self.client.post(
@@ -1001,7 +1020,7 @@ class GoogleAuthAndProfileViewerTest(TestCase):
             "name": "Ali Rezaei",
             "picture": "https://example.com/photo.jpg",
         }
-        user, token, is_new = get_or_create_google_user(profile_data)
+        user, is_new = get_or_create_google_user(profile_data)
 
         self.assertTrue(is_new)
         self.assertTrue(re.fullmatch(r"user_[0-9a-f]{8}", user.username))
@@ -1017,12 +1036,12 @@ class GoogleAuthAndProfileViewerTest(TestCase):
             "sub": "google-99999",
             "name": "Sarah Rad",
         }
-        user, token, _ = get_or_create_google_user(profile_data)
+        user, _ = get_or_create_google_user(profile_data)
         self.assertFalse(Profile.objects.filter(user=user).exists())
 
         completion_res = self.client.get(
             "/api/users/profile/completion/",
-            HTTP_AUTHORIZATION=f"Token {token.key}",
+            HTTP_AUTHORIZATION=f"Bearer {issue_tokens(user)[0]}",
         )
         self.assertEqual(completion_res.status_code, 200)
         self.assertFalse(completion_res.json()["is_complete"])
@@ -1043,7 +1062,7 @@ class GoogleAuthAndProfileViewerTest(TestCase):
             "sub": "google-88888",
             "name": "Sarah Rad",
         }
-        user, token, _ = get_or_create_google_user(profile_data)
+        user, _ = get_or_create_google_user(profile_data)
         profile = Profile.objects.create(
             user=user,
             name="Sarah Rad",
@@ -1066,7 +1085,7 @@ class GoogleAuthAndProfileViewerTest(TestCase):
             "sub": "google-77777",
             "name": "Viewer Only",
         }
-        user, token, _ = get_or_create_google_user(profile_data)
+        user, _ = get_or_create_google_user(profile_data)
         permission = IsProfileComplete()
 
         get_request = self.factory.get("/api/projects/")
