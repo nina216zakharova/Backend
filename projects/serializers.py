@@ -1,4 +1,5 @@
 import re
+from unicodedata import category
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
@@ -229,12 +230,25 @@ class ProjectSerializer(serializers.ModelSerializer):
     def validate_custom_project_type(self, value):
         value = value.strip()
 
-        if value and not re.fullmatch(
-            r"[A-Za-z0-9][A-Za-z0-9 .+#/&()_-]*",
-            value
+        # Allow Unicode letters/digits, including Persian and its half-space.
+        # Keep the existing punctuation whitelist and reject control characters.
+        def is_letter_or_digit(char):
+            kind = category(char)
+            return kind.startswith("L") or kind == "Nd"
+
+        if value and (
+            not is_letter_or_digit(value[0])
+            or any(
+                not (
+                    is_letter_or_digit(char)
+                    or category(char).startswith("M")
+                    or char in " .+#/&()_-\u200c"
+                )
+                for char in value[1:]
+            )
         ):
             raise serializers.ValidationError(
-                "Project type must use English characters, numbers, and supported symbols only."
+                "Project type must use letters, numbers, and supported symbols only."
             )
 
         return value
