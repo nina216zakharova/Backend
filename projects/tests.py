@@ -169,3 +169,71 @@ class ProjectCategoryTests(TestCase):
         })
         self.assertFalse(serializer.is_valid())
         self.assertIn("custom_project_type", serializer.errors)
+
+    def test_custom_category_accepts_persian_english_and_mixed_text(self):
+        from .serializers import ProjectSerializer
+
+        for index, label in enumerate((
+            "بازی‌سازی", "هوش مصنوعی", "Open Source", "React فارسی ۱۲۳",
+            "هنر و رسانه ١٢", "هنر (Art) + C#", "پ" * 100,
+        )):
+            with self.subTest(label=label):
+                serializer = ProjectSerializer(data={
+                    "title": f"Custom category {index}", "goal": "Goal",
+                    "capacity": 2, "skills": ["React"], "project_type": "other",
+                    "custom_project_type": label,
+                })
+                self.assertTrue(serializer.is_valid(), serializer.errors)
+                project = serializer.save(creator=self.creator)
+                project.refresh_from_db()
+                self.assertEqual(project.custom_project_type, label)
+
+                response = self.client.get(
+                    "/api/projects/explore/",
+                    {"project_type": "other", "search": project.title},
+                )
+                self.assertEqual(response.status_code, 200)
+                row = next(item for item in response.json()
+                           if item["public_id"] == str(project.public_id))
+                self.assertEqual(row["custom_project_type"], label)
+
+    def test_custom_category_can_be_edited_in_persian(self):
+        from .serializers import ProjectSerializer
+
+        project = Project.objects.get(title="other open", creator=self.creator)
+        serializer = ProjectSerializer(
+            project, data={"custom_project_type": "  طراحی بازی‌های آموزشی  "}, partial=True,
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+        project.refresh_from_db()
+        self.assertEqual(project.custom_project_type, "طراحی بازی‌های آموزشی")
+        self.assertEqual(project.project_type, "other")
+
+    def test_custom_category_rejects_unsupported_text(self):
+        from .serializers import ProjectSerializer
+
+        for label in (
+            "   ", "###", "😀", "هنر😀", "<script>", "هنر\nرسانه",
+            "هنر\u202e", "\u200cهنر", "پ" * 101,
+        ):
+            with self.subTest(label=label):
+                serializer = ProjectSerializer(data={
+                    "title": "Invalid custom", "goal": "Goal", "capacity": 2,
+                    "skills": ["React"], "project_type": "other",
+                    "custom_project_type": label,
+                })
+                self.assertFalse(serializer.is_valid())
+                self.assertIn("custom_project_type", serializer.errors)
+
+    def test_custom_category_does_not_change_skill_validation(self):
+        from .serializers import ProjectSerializer
+
+        serializer = ProjectSerializer(data={
+            "title": "New project", "goal": "Goal", "capacity": 2,
+            "skills": ["برنامه‌نویسی"], "project_type": "other",
+            "custom_project_type": "بازی‌سازی",
+        })
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("skills", serializer.errors)
+        self.assertNotIn("custom_project_type", serializer.errors)
