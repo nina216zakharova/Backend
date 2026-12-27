@@ -505,6 +505,36 @@ class MyProfileManageTests(TestCase):
         )
         self.assertEqual(dup_res.status_code, 409)
 
+    def test_profile_job_title_maximum_is_40_characters(self):
+        payload = {
+            "name": "My Profile Name",
+            "job_title": "a" * 41,
+            "skills": ["Python"],
+        }
+        invalid_response = self.client.post(
+            "/api/users/me/profile/",
+            payload,
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(invalid_response.status_code, 400)
+        payload["job_title"] = "a" * 40
+        valid_response = self.client.post(
+            "/api/users/me/profile/",
+            payload,
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(valid_response.status_code, 201)
+        update_response = self.client.patch(
+            "/api/users/profile/",
+            {"job_title": "b" * 41},
+            content_type="application/json",
+            **self.auth_headers,
+        )
+        self.assertEqual(update_response.status_code, 400)
+        self.assertEqual(Profile.objects.get(user=self.user).job_title, "a" * 40)
+
     def test_create_profile_rejects_unknown_contact_links(self):
         payload = {
             "name": "My Profile Name",

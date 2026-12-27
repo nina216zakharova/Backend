@@ -172,7 +172,7 @@ class ProfileSerializer(serializers.ModelSerializer):
         allow_blank=False,
         trim_whitespace=True,
         min_length=2,
-        max_length=100,
+        max_length=40,
     )
 
     skills = SkillNamesField(
